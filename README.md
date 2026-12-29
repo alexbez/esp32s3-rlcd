@@ -154,6 +154,8 @@ after serial `b`. Hardware behavior and visual quality require on-device testing
 
 ## Sources and licenses
 
+This project is licensed under the [Apache License 2.0](LICENSE).
+
 - [Waveshare board documentation](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
 - [Pinned vendor adapter source](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/tree/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/arduino/examples/10_U8G2_Test)
 - [U8g2](https://github.com/olikraus/u8g2)
