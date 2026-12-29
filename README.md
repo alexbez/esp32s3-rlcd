@@ -9,6 +9,41 @@ No Wi-Fi credentials, external images, battery, or SD card are required.
 The board's sensor, RTC, wireless, SD, and audio peripherals are not exercised:
 this project focuses on display capabilities.
 
+## Hardware documentation
+
+See the official [Waveshare ESP32-S3-RLCD-4.2 hardware documentation](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
+for the board pinout, schematics, specifications, and vendor examples.
+
+The ESP32-S3 and display are integrated on the same board, so no display wiring
+is required. Power and program it through USB-C, and use good ambient light:
+the reflective screen has no backlight.
+
+## Setup
+
+### Prerequisites
+
+- Waveshare ESP32-S3-RLCD-4.2 / 4.2B monochrome, non-touch board.
+- USB-C cable that supports data, not just charging.
+- [Visual Studio Code](https://code.visualstudio.com/) with the
+  [PlatformIO IDE extension](https://platformio.org/install/ide?install=vscode),
+  or [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html)
+  for command-line use.
+- Git to clone the project, or download and extract its ZIP from GitHub.
+- Internet access on the first build to download the pinned toolchain and libraries.
+
+### Get the project
+
+```sh
+git clone https://github.com/alexbez/esp32s3-rlcd.git
+cd esp32s3-rlcd
+```
+
+In VS Code, open this folder in PlatformIO and select the `waveshare_rlcd`
+environment. Connect the board, then use **Build**, **Upload**, and
+**Serial Monitor** from the PlatformIO toolbar. For command-line use, follow the
+commands below from the project folder. PlatformIO installs dependencies
+automatically; no separate Arduino IDE or manual library installation is needed.
+
 ## Build and run
 
 Open this folder in the PlatformIO IDE, or install PlatformIO Core and run:
