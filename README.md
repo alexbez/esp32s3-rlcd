@@ -5,9 +5,10 @@ PlatformIO + Arduino demonstration for the **Waveshare ESP32-S3-RLCD-4.2 /
 (16 MB flash, 8 MB octal PSRAM).
 
 Not for ST7306 black/white/red panels or other boards with different wiring.
-No Wi-Fi credentials, external images, battery, or SD card are required.
-The board's sensor, RTC, wireless, SD, and audio peripherals are not exercised:
-this project focuses on display capabilities.
+No Wi-Fi credentials, external images, or battery are required.
+The display demos work without an SD card; the KEY-activated microphone/speaker
+test uses SD when present and offers RAM-only capture/playback otherwise.
+The board's sensor, RTC, and wireless peripherals are not exercised.
 
 ## Hardware documentation
 
@@ -104,12 +105,74 @@ The default target is 20 software transfers/second, subject to rendering and SPI
 overhead. Serial `transfer-FPS` measures host updates, **not** measured panel scan
 rate or optical response time. The vendor's SPI bus setting is 24 MHz.
 
+## Microphone and speaker test
+
+Connect the supplied **8 Ω / 2 W speaker** to the board's speaker connector.
+The onboard ES7210 captures both microphones; the ES8311 drives the speaker.
+Speaker volume starts at 65/100; input gain is 30 dB. Adjust these in
+`include/BoardConfig.h` if needed.
+
+1. Insert a **FAT32-formatted microSD card** with at least 1 MB free.
+   The firmware never formats the card. Insert it before starting a test, and
+   leave it inserted until the test finishes or cancellation completes.
+2. Optionally copy a file named **`sound.wav`** to the card's root directory.
+3. Click **KEY** to open the audio page and start one test:
+   - Mount SD and play `/sound.wav` once if it exists and is supported.
+   - Show a three-second preparation countdown.
+   - Mute the speaker and record **both microphones for ten seconds**.
+   - Save `/recording_0001.wav`, or the next unused number through `9999`.
+   - Reopen that saved WAV and play it through the speaker.
+4. Watch each microphone's live peak meter while speaking or gently tapping
+   near each microphone. `CLIP` indicates a near-full-scale signal. The final
+   screen retains each channel's maximum level and the saved filename.
+5. Click **KEY** again to cancel/exit to the previous display page.
+   After completion, serial **`a` / `9`** starts another test without leaving
+   the audio page. Alternatively, exit and press KEY again.
+
+Automatic display cycling is suspended on the audio page; it never starts a
+recording. Audio is only captured after KEY or the explicit serial audio command.
+KEY cancellation is cooperative between I/O operations; a card operation may
+need time to return. The audio page shows "Cancelling..." until cleanup finishes,
+then returns to the display demo. Wait for that return before removing the card.
+Cancelled/failed partial output files are removed when possible; completed
+recordings remain on SD even if subsequent playback is cancelled.
+
+If no card mounts, the screen reports **RAM only**: the same ten-second
+microphone recording is played from PSRAM, but **no file is saved**. Exit, insert
+a card, and start a new test to retry mounting. A missing or unsupported
+`sound.wav` is reported and skipped; microphone capture still proceeds.
+Card read/write failures stop the test and display an error.
+
+### WAV format and recording details
+
+`sound.wav` must be ordinary little-endian RIFF/WAVE **uncompressed 16-bit PCM**,
+mono or stereo, at **8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, or
+48000 Hz**. MP3, floating-point WAV, 8/24/32-bit WAV, and WAVE_FORMAT_EXTENSIBLE
+are not supported. Optional metadata chunks and odd-sized padded chunks are
+handled; malformed/truncated files are rejected. Individual WAV files must be
+smaller than 2 GB.
+
+Recordings are **16 kHz, 16-bit, two-channel PCM**, 160,000 stereo frames:
+640,000 audio bytes plus a 44-byte WAV header (**640,044 bytes** total).
+Capture uses a 640 KB PSRAM buffer before writing to SD, avoiding card-write
+latency during capture. No recording or existing `/sound.wav` is overwritten.
+Both recorded channels are preserved in the WAV; speaker playback averages
+stereo to mono and duplicates it into both I2S slots for the single speaker.
+The two inputs use the vendor's ES7210 MIC1/MIC3 selection; on-screen MIC 1/2
+refer to the two captured channels, not the ADC pin numbering.
+
+Audio runs in a separate worker task, with I2S timeouts and synchronized UI
+snapshots. Codec/I2S resources and the SD mount are released after every test.
+Recordings remain local: there is no upload, networking, or background recording.
+On sudden power loss, an incomplete WAV may remain; remove it manually.
+
 ## Controls
 
-- **KEY (GPIO18):** next page.
-- **BOOT (GPIO0):** toggle automatic page cycling.
+- **KEY (GPIO18):** enter/start audio test; press again to cancel/exit.
+- **BOOT (GPIO0):** toggle automatic display cycling (ignored on audio page).
 - Serial **`n` / `p`:** next / previous page.
 - Serial **`1`–`8`:** select a page.
+- Serial **`a` / `9`:** enter/start audio test, or retry after completion.
 - Serial **space:** toggle automatic cycling.
 - Serial **`r`:** rotate the normal pages by 90°. On the dedicated rotation or
   partial-update page, this switches to the typography page first.
@@ -117,6 +180,8 @@ rate or optical response time. The vendor's SPI bus setting is 24 MHz.
 - Serial **`b`:** blank the display for three seconds, then restore it.
 - Serial **`h` / `?`:** print help.
 
+Selecting a display page with `n`, `p`, or `1`–`8` cancels any active audio
+test. Rotation and display blanking commands are ignored on the audio page.
 Disabling automatic cycling keeps animations running and restarts the selected
 page's animation timeline. Newline/carriage-return characters are ignored.
 Blanking uses display off/on, **not controller sleep or ESP32 deep sleep**; no
@@ -127,30 +192,45 @@ power-saving measurements are claimed.
 - `platformio.ini`: pinned platform/library, N16R8 memory settings, native USB.
 - `include/BoardConfig.h`: GPIO assignments, page/frame/debounce/blank timing.
 - `include/DemoMath.h`: framebuffer geometry, dithering, animation bounds.
-- `src/main.cpp`: pages, debounced inputs, serial controls, timing.
+- `src/main.cpp`: display/audio pages, debounced inputs, serial controls, timing.
+- `src/AudioTest.cpp`: codec setup, SD mount, background recording/playback.
+- `include/Wav.h`: portable RIFF validation, WAV headers, speaker downmix.
+- `include/AudioTest.h`: audio worker controls and synchronized status.
 - `lib/ST7305/`: local vendor adapter, license, and source/modification notice.
-- `test/test_demo_math.cpp`: portable assertions for geometry and graphic helpers.
+- `lib/CodecDev/`: required vendor/Espressif audio drivers, license, and notice.
+- `test/`: portable assertions for display helpers and WAV parsing/conversion.
 
 Display wiring: SCK **11**, MOSI **12**, DC **5**, CS **40**, RESET **41**.
 No MISO or backlight pin is used. The framebuffer occupies 15,200 bytes because
 U8g2 pads each native row to 304 pixels; only 300 columns are visible.
 
+Audio I2C SDA/SCL: **13/14**. I2S MCLK/BCLK/WS/DIN/DOUT: **16/9/45/10/8**.
+Amplifier enable: **46**. One-bit SDMMC CLK/CMD/D0: **38/21/39**.
+
 ## Validation
 
-Build firmware with `pio run`. Run the portable helper tests on macOS/Linux:
+Build firmware with `pio run`. Run all portable tests on macOS/Linux with Python 3
+and a C++11 compiler:
 
 ```sh
-c++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/test_demo_math.cpp -o /tmp/rlcd-demo-tests
-/tmp/rlcd-demo-tests
+python3 test/run_host_tests.py
+python3 test/run_host_tests.py --sanitize
 ```
 
 Passing tests check all seventeen dither coverages and their periodicity,
 bouncing-coordinate bounds, framebuffer dimensions, and partial-window
-alignment. They do not validate the SPI signals or optical output.
+alignment, plus WAV format validation, RIFF bounds, unknown/padded chunks,
+malformed files, stereo downmixing, and the ten-second recording size.
+They do not validate SPI/I2S signals, optical output, or audible quality.
 
 On the physical board, check all four borders, font polarity, all four rotations,
 the unchanged area outside page eight's counter, KEY/BOOT operation, and recovery
 after serial `b`. Hardware behavior and visual quality require on-device testing.
+For audio, test with/without SD, with/without `sound.wav`, an unsupported WAV,
+cancellation in each phase, both microphone meters, saved WAV duration/size,
+and listening to initial-file and recorded playback. Check serial logs for
+capture byte count and elapsed time. Hardware audio operation is not established
+by compilation or host tests alone.
 
 ## Sources and licenses
 
@@ -159,7 +239,10 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 - [Waveshare board documentation](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
 - [Pinned vendor adapter source](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/tree/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/arduino/examples/10_U8G2_Test)
 - [U8g2](https://github.com/olikraus/u8g2)
+- [Pinned vendor audio example](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/tree/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/arduino/examples/07_Audio_Test)
 
 The vendor adapter retains its Apache-2.0 license in `lib/ST7305/LICENSE`;
 local changes are described in `lib/ST7305/NOTICE`. U8g2 is BSD-2-Clause;
 its package includes its own license.
+The bundled Espressif audio driver subset is Apache-2.0; see
+`lib/CodecDev/LICENSE` and `lib/CodecDev/NOTICE` for attribution and compatibility changes.

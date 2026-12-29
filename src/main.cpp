@@ -4,6 +4,7 @@
 
 #include "BoardConfig.h"
 #include "DemoMath.h"
+#include "AudioTest.h"
 
 namespace {
 ST7305_U8g2 lcd(Board::Sck, Board::Mosi, Board::Dc, Board::Cs, Board::Reset);
@@ -23,6 +24,8 @@ bool activeInverted = false;
 bool dirty = true;
 bool ready = false;
 bool blanked = false;
+bool audioPage = false;
+bool audioExitPending = false;
 uint32_t pageStarted = 0;
 uint32_t lastFrame = 0;
 uint32_t blankStarted = 0;
@@ -72,19 +75,51 @@ void chrome() {
     gfx->setDrawColor(1);
     gfx->setFont(u8g2_font_6x10_tf);
     char line[64];
-    snprintf(line, sizeof(line), "%u/%u  %s", page + 1, PageCount, titles[page]);
+    if (audioPage) snprintf(line, sizeof(line), "AUDIO | MICROPHONES + SPEAKER");
+    else snprintf(line, sizeof(line), "%u/%u  %s", page + 1, PageCount, titles[page]);
     gfx->drawStr(8, 15, line);
     gfx->drawHLine(8, 22, width() - 16);
     gfx->drawHLine(8, height() - 29, width() - 16);
-    snprintf(line, sizeof(line), "KEY next | BOOT auto:%s", autoPlay ? "ON" : "OFF");
+    if (audioPage) snprintf(line, sizeof(line), "KEY exit | a retry when done");
+    else snprintf(line, sizeof(line), "KEY audio | BOOT auto:%s", autoPlay ? "ON" : "OFF");
     gfx->drawStr(8, height() - 14, line);
 }
 
 void selectPage(int target) {
+    if (audioPage) {
+        AudioTest::cancel();
+        audioPage = false;
+    }
+    audioExitPending = false;
     page = (target + PageCount) % PageCount;
     pageStarted = millis();
     dirty = true;
     Serial.printf("Page %u/%u: %s\n", page + 1, PageCount, titles[page]);
+}
+
+void enterAudio() {
+    if (audioExitPending) return;
+    audioPage = true;
+    if (blanked) {
+        lcd.setDisplayEnabled(true);
+        blanked = false;
+    }
+    dirty = true;
+    if (!AudioTest::start()) {
+        Serial.println("Audio not started: worker busy or initialization error; see audio status.");
+    }
+}
+
+void userKey() {
+    if (!audioPage) {
+        enterAudio();
+    } else if (AudioTest::snapshot().running) {
+        AudioTest::cancel();
+        audioExitPending = true;
+        dirty = true;
+    } else {
+        selectPage(page);
+    }
 }
 
 void patterns(uint32_t age) {
@@ -225,26 +260,77 @@ void partial(uint32_t age, bool full) {
     gfx->drawBox(area.x * 8 + 8, 220, bar, 16);
 }
 
+void wrappedText(int y, const char *value) {
+    // Audio messages are ASCII; wrap at a safe portrait width.
+    constexpr size_t Columns = 45;
+    char line[Columns + 1];
+    for (unsigned row = 0; *value && row < 2; ++row) {
+        const size_t length = strlen(value);
+        const size_t count = length < Columns ? length : Columns;
+        memcpy(line, value, count);
+        line[count] = '\0';
+        text(12, y + row * 13, line);
+        value += count;
+    }
+}
+
+void audioStatus() {
+    const auto state = AudioTest::snapshot();
+    gfx->setFont(u8g2_font_ncenB14_tr);
+    gfx->drawStr(12, 51, audioExitPending ? "Cancelling..." : AudioTest::phaseName(state.phase));
+    wrappedText(75, audioExitPending ? "Wait for current I/O and cleanup" : state.message);
+    text(12, 109, state.sdMounted ? "SD: mounted for this test" : "SD: not mounted / RAM only");
+    char line[64];
+    if (state.phase == AudioTest::Phase::Saving) {
+        snprintf(line, sizeof(line), "Writing WAV: %lu%%",
+                 static_cast<unsigned long>(state.durationMs ?
+                 static_cast<uint64_t>(state.elapsedMs) * 100 / state.durationMs : 0));
+    } else {
+        snprintf(line, sizeof(line), "Progress: %.1f / %.1f seconds",
+                 state.elapsedMs / 1000.0f, state.durationMs / 1000.0f);
+    }
+    text(12, 136, line);
+    gfx->drawFrame(12, 147, 276, 14);
+    const uint32_t percent = state.phase == AudioTest::Phase::Done ? 100 :
+                            state.durationMs ? static_cast<uint64_t>(state.elapsedMs) * 100 / state.durationMs : 0;
+    gfx->drawBox(14, 149, 272 * (percent > 100 ? 100 : percent) / 100, 10);
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        const int y = 185 + channel * 44;
+        const uint16_t peak = state.phase == AudioTest::Phase::Recording ?
+                              state.peak[channel] : state.maxPeak[channel];
+        snprintf(line, sizeof(line), "MIC %u: %5u  max:%5u%s", channel + 1,
+                 peak, state.maxPeak[channel], peak >= 32000 ? " CLIP" : "");
+        text(12, y, line);
+        gfx->drawFrame(12, y + 7, 276, 14);
+        gfx->drawBox(14, y + 9, static_cast<uint32_t>(peak) * 272 / 32768, 10);
+    }
+    text(12, 270, state.saved ? "Saved WAV (stereo, 16 kHz):" : "Recording: 10 sec, stereo, 16 kHz");
+    text(12, 287, state.saved ? state.filename : "Speaker muted during capture");
+    wrappedText(314, state.note);
+    text(12, 350, state.running ? "KEY cancels; keep SD inserted" : "a / 9 runs test again; KEY exits");
+}
+
 void render(uint32_t now) {
     const uint32_t start = micros();
     const uint32_t age = now - pageStarted;
-    const uint8_t rotation = page == 7 ? 0 : page == 4 ? (age / 2500) % 4 : preferredRotation;
+    const uint8_t rotation = audioPage || page == 7 ? 0 : page == 4 ? (age / 2500) % 4 : preferredRotation;
     if (rotation != activeRotation) {
         activeRotation = rotation;
         gfx->setDisplayRotation(rotations[rotation]);
         dirty = true;
     }
-    const bool inverted = userInverted ^ (page == 5 && ((age / 2000) & 1));
+    const bool inverted = userInverted ^ (!audioPage && page == 5 && ((age / 2000) & 1));
     if (inverted != activeInverted) {
         lcd.setInverted(inverted);
         activeInverted = inverted;
     }
-    const bool full = page != 7 || dirty;
+    const bool full = audioPage || page != 7 || dirty;
     if (full) {
         gfx->clearBuffer();
         chrome();
     }
-    switch (page) {
+    if (audioPage) audioStatus();
+    else switch (page) {
         case 0: patterns(age); break;
         case 1: typography(); break;
         case 2: graphics(age); break;
@@ -270,12 +356,14 @@ void render(uint32_t now) {
 void help() {
     Serial.println("\nWaveshare 4.2-inch ST7305 RLCD demo");
     Serial.println("n/p next/previous | space auto on/off | 1-8 page");
-    Serial.println("r rotate | i invert | b blank 3s | h/? help");
-    Serial.println("KEY next | BOOT auto on/off (do not hold BOOT during reset)");
+    Serial.println("a/9 audio test/retry | r rotate | i invert | b blank 3s | h/? help");
+    Serial.println("KEY audio enter/cancel/exit | BOOT display auto on/off");
+    Serial.println("Audio: sound.wav if present, 10s stereo capture, SD save + replay.");
     Serial.println("Auto off pauses page cycling; animations keep running.");
 }
 
 void toggleAuto() {
+    if (audioPage) return;
     autoPlay = !autoPlay;
     pageStarted = millis();
     dirty = true;
@@ -284,16 +372,19 @@ void toggleAuto() {
 
 void command(char c) {
     switch (c) {
+        case 'a': case '9': enterAudio(); break;
         case 'n': selectPage(page + 1); break;
         case 'p': selectPage(page - 1); break;
         case ' ': toggleAuto(); break;
         case 'r':
+            if (audioPage) break;
             preferredRotation = (preferredRotation + 1) % 4;
             if (page == 4 || page == 7) selectPage(1);
             dirty = true;
             break;
         case 'i': userInverted = !userInverted; dirty = true; break;
         case 'b':
+            if (audioPage) break;
             blankStarted = millis();
             blanked = true;
             lcd.setDisplayEnabled(false);
@@ -333,8 +424,9 @@ void loop() {
         command(static_cast<char>(Serial.read()));
     }
     uint32_t now = millis();
-    if (key.pressed(now)) selectPage(page + 1);
+    if (key.pressed(now)) userKey();
     if (boot.pressed(now)) toggleAuto();
+    if (audioExitPending && !AudioTest::snapshot().running) selectPage(page);
     now = millis();
     if (blanked) {
         if (now - blankStarted < Board::BlankMs) { delay(1); return; }
@@ -343,9 +435,9 @@ void loop() {
         pageStarted = now;
         dirty = true;
     }
-    if (autoPlay && now - pageStarted >= Board::PageMs) selectPage(page + 1);
+    if (!audioPage && autoPlay && now - pageStarted >= Board::PageMs) selectPage(page + 1);
     now = millis();
-    if (dirty || now - lastFrame >= Board::FrameMs) {
+    if (dirty || now - lastFrame >= (audioPage ? 100 : Board::FrameMs)) {
         lastFrame = now;
         render(now);
     }
@@ -354,7 +446,7 @@ void loop() {
                       page + 1, (frames - reportFrames) * 1000.0f / (now - lastLog),
                       static_cast<unsigned long>(renderUs),
                       static_cast<unsigned long>(transferUs),
-                      page == 7 ? "partial" : "full");
+                      audioPage ? "audio" : page == 7 ? "partial" : "full");
         reportFrames = frames;
         lastLog = now;
     }
