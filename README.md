@@ -133,8 +133,8 @@ stays in portrait orientation. Serial **`9` remains the audio shortcut**.
 
 Connect the supplied **8 Ω / 2 W speaker** to the board's speaker connector.
 The onboard ES7210 captures both microphones; the ES8311 drives the speaker.
-Speaker volume starts at 95/100; requested input gain is 40 dB, capped by the
-ES7210 driver at 37.5 dB. Adjust `SpeakerVolume` and `MicGainDb` in
+Speaker volume starts at 95/100; input gain is 37.5 dB, the ES7210 maximum.
+Adjust `SpeakerVolume` and `MicGainDb` in
 `include/BoardConfig.h` if needed; no `platformio.ini` changes are required.
 Lower the speaker volume for quieter playback, and reduce microphone gain if
 the live meters show clipping.
