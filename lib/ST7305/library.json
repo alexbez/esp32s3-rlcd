@@ -1,0 +1,10 @@
+{
+  "name": "Waveshare-ST7305",
+  "version": "1.0.0",
+  "description": "Waveshare ST7305 U8g2 adapter with allocation checks and display controls",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "dependencies": {
+    "olikraus/U8g2": "2.36.18"
+  }
+}

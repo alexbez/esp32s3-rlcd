@@ -1,0 +1,10 @@
+ST7305_U8g2.cpp and ST7305_U8g2.h are derived from Waveshare's
+ESP32-S3-RLCD-4.2 Arduino 10_U8G2_Test example.
+Source: https://github.com/waveshareteam/ESP32-S3-RLCD-4.2
+Revision: f7ba4c49773d4a285491916a797783b82cb8ef6f
+Path: examples/arduino/examples/10_U8G2_Test/
+License: Apache-2.0 (see LICENSE in this directory).
+
+Local modifications: begin() reports allocation failure; explicit controller
+inversion and display-on/off methods. Initialization and pixel mapping retain
+the vendor implementation. Only one display instance is supported.
