@@ -38,8 +38,8 @@ ST7305_U8g2::ST7305_U8g2(int sck, int mosi, int dc, int cs, int rst)
 
 void ST7305_U8g2::setInverted(bool inverted)
 {
-  // The vendor initialization uses 0x21 as the normal visual polarity.
-  _cmd(inverted ? 0x20 : 0x21);
+  // On this panel, 0x20 gives black foreground pixels on a white background.
+  _cmd(inverted ? 0x21 : 0x20);
 }
 
 void ST7305_U8g2::setDisplayEnabled(bool enabled)
@@ -278,7 +278,7 @@ void ST7305_U8g2::fullInit()
   _cmd_data(0x3A, m3a, sizeof(m3a));
   _cmd_data(0xB9, b9, sizeof(b9));
   _cmd_data(0xB8, b8, sizeof(b8));
-  _cmd(0x21);
+  setInverted(false);
   _cmd_data(0x2A, win_a, sizeof(win_a));
   _cmd_data(0x2B, win_b, sizeof(win_b));
   _cmd_data(0x35, m35, sizeof(m35));

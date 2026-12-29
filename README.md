@@ -92,7 +92,8 @@ The nine pages cycle every ten seconds:
    spatial patterns, **not native grayscale**; the display is one-bit.
 5. **Rotation:** 0°, 90°, 180°, and 270°, with orientation markers. Logical size
    changes between 300×400 and 400×300.
-6. **Inversion:** controller polarity switches every two seconds.
+6. **Inversion:** controller polarity switches every two seconds: NORMAL is
+   black on white; INVERTED is white on black. Startup uses normal polarity.
 7. **Animation:** bouncing ball and scrolling sine wave with previous-frame draw
    and SPI transfer times.
 8. **Partial updates:** after the first full frame, only a 240×160 rectangle is
