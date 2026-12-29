@@ -133,8 +133,11 @@ stays in portrait orientation. Serial **`9` remains the audio shortcut**.
 
 Connect the supplied **8 Ω / 2 W speaker** to the board's speaker connector.
 The onboard ES7210 captures both microphones; the ES8311 drives the speaker.
-Speaker volume starts at 65/100; input gain is 30 dB. Adjust these in
-`include/BoardConfig.h` if needed.
+Speaker volume starts at 95/100; requested input gain is 40 dB, capped by the
+ES7210 driver at 37.5 dB. Adjust `SpeakerVolume` and `MicGainDb` in
+`include/BoardConfig.h` if needed; no `platformio.ini` changes are required.
+Lower the speaker volume for quieter playback, and reduce microphone gain if
+the live meters show clipping.
 
 1. Insert a **FAT32-formatted microSD card** with at least 1 MB free.
    The firmware never formats the card. Insert it before starting a test, and
@@ -215,7 +218,8 @@ power-saving measurements are claimed.
 ## Files and configuration
 
 - `platformio.ini`: pinned platform/library, N16R8 memory settings, native USB.
-- `include/BoardConfig.h`: GPIO assignments, page/frame/debounce/blank timing.
+- `include/BoardConfig.h`: GPIO assignments, audio volume/gain and recording
+  settings, sensor address/interval, page/frame/debounce/blank timing.
 - `include/DemoMath.h`: framebuffer geometry, dithering, animation bounds.
 - `src/main.cpp`: display/audio pages, debounced inputs, serial controls, timing.
 - `src/AudioTest.cpp`: codec setup, SD mount, background recording/playback.
