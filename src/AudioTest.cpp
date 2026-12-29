@@ -1,6 +1,7 @@
 #include "AudioTest.h"
 #include "BoardConfig.h"
 #include "CodecGain.h"
+#include "RecordingPlayback.h"
 #include "Wav.h"
 
 #include <Arduino.h>
@@ -8,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <memory>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -179,7 +181,9 @@ public:
         dac = es8311_codec_new(&output);
         es7210_codec_cfg_t input{};
         input.ctrl_if = adcControl;
-        input.mic_selected = ES7120_SEL_MIC1 | ES7120_SEL_MIC3;
+        // Both onboard microphones feed SDOUT1 in standard stereo I2S mode.
+        // MIC3 is the speaker echo-reference path, not the second microphone.
+        input.mic_selected = ES7120_SEL_MIC1 | ES7120_SEL_MIC2;
         adc = es7210_codec_new(&input);
         if (!dac || !adc) return failure("Codec register initialization failed");
         esp_codec_dev_cfg_t device{};
@@ -209,6 +213,13 @@ public:
         err = record ? esp_codec_dev_set_in_gain(device, Board::MicGainDb) :
                        esp_codec_dev_set_out_vol(device, Board::SpeakerVolume);
         if (err) return failure("Codec gain/volume failed", err);
+        if (!record) {
+            int volume = 0;
+            err = esp_codec_dev_read_reg(device, 0x32, &volume);
+            if (err) return failure("Speaker volume readback failed", err);
+            Serial.printf("Audio speaker: volume=%d/100 ES8311 DAC reg=0x%02X\n",
+                          Board::SpeakerVolume, volume);
+        }
         digitalWrite(Board::SpeakerEnable, record ? LOW : HIGH);
         return true;
     }
@@ -280,7 +291,8 @@ bool drainSpeaker() {
     return true;
 }
 
-bool playFile(Hardware &hardware, const char *path, bool optional) {
+bool playFile(Hardware &hardware, const char *path, bool optional,
+              const RecordingPlayback::Analysis *recording = nullptr) {
     File file;
     file.handle = fopen(path, "rb");
     if (!file.handle) {
@@ -303,6 +315,10 @@ bool playFile(Hardware &hardware, const char *path, bool optional) {
         }
         return failure(error);
     }
+    if (recording && (format.channels != 2 || format.rate != Board::RecordRate ||
+                      format.dataBytes != RecordBytes)) {
+        return failure("Saved recording format changed");
+    }
     if (cancelRequested.load() || !hardware.configure(false, format.rate)) return false;
     const uint32_t bytesPerSecond = format.rate * format.channels * 2;
     phase(optional ? Phase::PlayingFile : Phase::PlayingRecording,
@@ -318,7 +334,8 @@ bool playFile(Hardware &hardware, const char *path, bool optional) {
         const size_t bytes = remaining < limit ? remaining : limit;
         if (!file.readAt(format.dataOffset + offset, source, bytes)) return failure("SD playback read failed");
         const size_t frames = bytes / (format.channels * 2);
-        Wav::speakerFrames(source, frames, format.channels, output);
+        if (recording) RecordingPlayback::speakerFrames(source, frames, *recording, output);
+        else Wav::speakerFrames(source, frames, format.channels, output);
         if (!writeAudio(output, frames * 4)) return false;
         offset += bytes;
         progress(static_cast<uint64_t>(offset) * 1000 / bytesPerSecond);
@@ -431,14 +448,15 @@ bool saveRecording(const uint8_t *pcm, char (&path)[64]) {
     return true;
 }
 
-bool playMemory(Hardware &hardware, const uint8_t *pcm) {
+bool playMemory(Hardware &hardware, const uint8_t *pcm,
+                const RecordingPlayback::Analysis &recording) {
     if (!hardware.configure(false, Board::RecordRate)) return false;
     phase(Phase::PlayingRecording, "RAM playback; no SD file saved", Board::RecordSeconds * 1000);
     int16_t output[FramesPerBlock * 2];
     for (uint32_t offset = 0; offset < RecordBytes;) {
         const uint32_t remaining = RecordBytes - offset;
         const size_t bytes = remaining < sizeof(output) ? remaining : sizeof(output);
-        Wav::speakerFrames(pcm + offset, bytes / 4, 2, output);
+        RecordingPlayback::speakerFrames(pcm + offset, bytes / 4, recording, output);
         if (!writeAudio(output, bytes)) return false;
         offset += bytes;
         progress(static_cast<uint64_t>(offset) * 1000 / (Board::RecordRate * 4));
@@ -459,10 +477,24 @@ void sequence() {
     Buffer pcm(static_cast<uint8_t *>(heap_caps_malloc(RecordBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), &free);
     if (!pcm) { failure("Cannot allocate 640 KB PSRAM buffer"); return; }
     if (!record(hardware, pcm.get())) return;
+    if (cancelRequested.load()) return;
+    const size_t frames = RecordBytes / 4;
+    const auto playback = RecordingPlayback::analyze(pcm.get(), frames, Board::RecordingPlaybackMaxGain);
+    Serial.printf("Audio playback analysis: RMS=%u/%u mixRMS=%u; input=%u gain=%.2fx peak=%u\n",
+                  static_cast<unsigned>(sqrt(static_cast<double>(playback.energy[0]) / frames)),
+                  static_cast<unsigned>(sqrt(static_cast<double>(playback.energy[1]) / frames)),
+                  static_cast<unsigned>(sqrt(static_cast<double>(playback.mixedEnergy) / frames)),
+                  playback.channel + 1, playback.gainQ8 / 256.0,
+                  playback.peak[playback.channel]);
+    char playbackNote[64];
+    snprintf(playbackNote, sizeof(playbackNote), "Playback input %u, boost %.2fx; stereo kept",
+             playback.channel + 1, playback.gainQ8 / 256.0);
+    note(playbackNote);
+    if (cancelRequested.load()) return;
     if (haveCard) {
         char path[64];
-        if (!saveRecording(pcm.get(), path) || !playFile(hardware, path, false)) return;
-    } else if (!playMemory(hardware, pcm.get())) {
+        if (!saveRecording(pcm.get(), path) || !playFile(hardware, path, false, &playback)) return;
+    } else if (!playMemory(hardware, pcm.get(), playback)) {
         return;
     }
     if (!cancelRequested.load()) {
@@ -553,7 +585,8 @@ void reportGainRegisters() {
             continue;
         }
         const char *input = mic == 0 ? "recording input 1" :
-                            mic == 2 ? "recording input 2" : "unused input";
+                            mic == 1 ? "recording input 2" :
+                            mic == 2 ? "echo reference; not captured" : "unused input";
         float db = 0;
         if (CodecGain::decode(raw, db)) {
             Serial.printf("Codec gain: MIC%u reg=0x%02X raw=0x%02X gain=%.1f dB (%s)\n",

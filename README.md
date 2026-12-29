@@ -133,16 +133,49 @@ stays in portrait orientation. Serial **`9` remains the audio shortcut**.
 
 Connect the supplied **8 Ω / 2 W speaker** to the board's speaker connector.
 The onboard ES7210 captures both microphones; the ES8311 drives the speaker.
-Speaker volume starts at 95/100; input gain is 37.5 dB, the ES7210 maximum.
-Adjust `SpeakerVolume` and `MicGainDb` in
-`include/BoardConfig.h` if needed; no `platformio.ini` changes are required.
-Lower the speaker volume for quieter playback, and reduce microphone gain if
-the live meters show clipping.
+
+### Final audio configuration
+
+The defaults in `include/BoardConfig.h` are:
+
+- `SpeakerVolume = 100`: maximum exposed codec volume (range 0–100).
+- `MicGainDb = 37.5f`: maximum ES7210 input gain, applied to both microphones.
+- `RecordingPlaybackMaxGain = 4`: maximum recorded-audio playback multiplier,
+  approximately +12 dB before peak limiting; actual gain depends on the capture.
+- `RecordRate = 16000`, `RecordSeconds = 10`, `RecordChannels = 2`:
+  ten seconds of stereo, 16-bit PCM.
+
+`src/AudioTest.cpp` explicitly selects **MIC1 | MIC2**, the two physical
+microphones on SDOUT1. MIC3 is the speaker echo-reference path and is excluded;
+MIC4 is unused. The ES8311's `hw_gain.pa_gain = 6` is amplifier calibration
+metadata for the volume mapping, not an extra user-adjustable playback boost.
+
+Lower `SpeakerVolume` for quieter output. Reduce `MicGainDb` if the live meters
+show `CLIP`; playback processing cannot undo capture distortion.
+Set `RecordingPlaybackMaxGain = 1` to disable the extra playback boost while
+keeping stronger-channel selection. Changes require rebuilding and flashing
+with `pio run --target upload`; no `platformio.ini` changes are required.
+
+Recorded-audio playback uses the higher-energy input for the whole recording
+instead of averaging microphones, avoiding phase cancellation. Quiet recordings
+receive up to **4×** playback gain (`RecordingPlaybackMaxGain`), targeting an RMS
+level of 8,192/32,768. A soft limiter above ±24,576 compresses boosted peaks
+instead of hard-clipping them. Brief full-scale transients do not suppress
+boosting of otherwise quiet speech. Already-loud recordings are not boosted;
+silence/very-low-level noise (peak ≤256 or RMS ≤128) is left alone.
+This does not repair existing capture clipping. The saved stereo WAV is untouched.
+Serial logs show both input RMS levels, the old average's RMS, selected input,
+playback gain, and the ES8311 DAC volume-register readback.
+The RMS target, noise thresholds, and limiter knee are defined in
+`include/RecordingPlayback.h`; they affect replay only, not recording data.
+
+### Gain register verification
 
 To verify the hardware gain, send serial **`g`** while the audio worker is idle.
 It reads ES7210 registers **0x43–0x46** and prints each raw byte and decoded PGA
-gain in dB. MIC1 and MIC3 are marked as recording inputs 1 and 2; MIC2/MIC4 are
-unused. Gain code **0x0E** (the low nibble) means **37.5 dB**; code 0x0F is
+gain in dB. MIC1 and MIC2 are marked as recording inputs 1 and 2; MIC3 is the
+speaker echo-reference input (not captured), and MIC4 is unused.
+Gain code **0x0E** (the low nibble) means **37.5 dB**; code 0x0F is
 reserved. Upper control bits are excluded from gain decoding.
 The command reports I2C failures rather than inventing register values.
 
@@ -153,6 +186,8 @@ wait for completion, then send `g` to inspect the retained gain settings.
 Requests during an active test or cleanup are rejected; retry after it finishes.
 The command temporarily owns I2C, then releases it before sensor polling resumes.
 Readback verifies register settings, not microphone sensitivity or audio quality.
+
+### Running the audio test
 
 1. Insert a **FAT32-formatted microSD card** with at least 1 MB free.
    The firmware never formats the card. Insert it before starting a test, and
@@ -198,10 +233,15 @@ Recordings are **16 kHz, 16-bit, two-channel PCM**, 160,000 stereo frames:
 640,000 audio bytes plus a 44-byte WAV header (**640,044 bytes** total).
 Capture uses a 640 KB PSRAM buffer before writing to SD, avoiding card-write
 latency during capture. No recording or existing `/sound.wav` is overwritten.
-Both recorded channels are preserved in the WAV; speaker playback averages
-stereo to mono and duplicates it into both I2S slots for the single speaker.
-The two inputs use the vendor's ES7210 MIC1/MIC3 selection; on-screen MIC 1/2
-refer to the two captured channels, not the ADC pin numbering.
+Both recorded channels are preserved in the WAV. Recorded-audio playback selects
+the higher-energy input and applies the bounded playback gain described above,
+then duplicates mono into both I2S slots for the single speaker. External
+`sound.wav` files still use an ordinary stereo-to-mono average with no extra gain.
+The two physical microphones connect to ES7210 MIC1/MIC2 and are captured from
+SDOUT1 in standard stereo I2S mode. Both inputs are explicitly enabled.
+MIC3 is wired to the speaker echo-reference circuit, not a microphone; it is
+not selected for this recording test. Selecting MIC1/MIC3 would leave the
+second physical microphone disabled.
 
 Audio runs in a separate worker task, with I2S timeouts and synchronized UI
 snapshots. Codec/I2S resources and the SD mount are released after every test.
@@ -242,11 +282,13 @@ power-saving measurements are claimed.
 - `include/Wav.h`: portable RIFF validation, WAV headers, speaker downmix.
 - `include/AudioTest.h`: audio worker controls and synchronized status.
 - `include/CodecGain.h`: portable ES7210 gain-register decoding.
+- `include/RecordingPlayback.h`: recorded-audio channel selection and bounded playback gain.
 - `src/EnvironmentSensor.cpp`: checked SHTC3 measurements and temporary I2C ownership.
 - `include/Shtc3Data.h`: portable sensor identity, checksum, and conversion helpers.
 - `lib/ST7305/`: local vendor adapter, license, and source/modification notice.
 - `lib/CodecDev/`: required vendor/Espressif audio drivers, license, and notice.
-- `test/`: portable assertions for display helpers and WAV parsing/conversion.
+- `test/`: portable assertions for display helpers, WAV handling, sensor data,
+  codec gain decoding, and recorded-audio playback processing.
 
 Display wiring: SCK **11**, MOSI **12**, DC **5**, CS **40**, RESET **41**.
 No MISO or backlight pin is used. The framebuffer occupies 15,200 bytes because
@@ -273,6 +315,9 @@ SHTC3 tests cover the published CRC vector, sensor identity, conversion endpoint
 and rejection of corrupted or truncated measurements.
 Codec gain tests cover every raw register byte, control-bit masking, and the
 reserved gain code.
+Recording playback tests cover opposite-phase inputs, stronger-channel selection,
+silence/noise handling, gain limits, transient peaks, soft limiting, unchanged PCM,
+and ten-second energy-accumulator bounds.
 They do not validate SPI/I2S signals, optical output, or audible quality.
 
 On the physical board, check all four borders, font polarity, all four rotations,
@@ -284,18 +329,42 @@ and listening to initial-file and recorded playback. Check serial logs for
 capture byte count and elapsed time. Hardware audio operation is not established
 by compilation or host tests alone.
 For gain diagnostics, send `g` before and after a completed audio test: expect
-MIC1/MIC3 low nibbles of 0x0E (37.5 dB) after the test. Check busy rejection during
-recording/playback, I2C error reporting with an unavailable codec, and continued
-sensor measurements when `g` is used on the environmental page.
+MIC1/MIC2 registers 0x43/0x44 to read 0x1E (enabled, 37.5 dB) after the test.
+Check busy rejection during recording/playback, I2C error reporting with an
+unavailable codec, and continued sensor measurements when `g` is used on the
+environmental page.
 For the environmental page, check plausible °C/% RH readings, two-second updates,
 continued updates with automatic cycling paused, and sensor recovery after
 entering/exiting the audio test. Hardware readings require on-device verification.
+
+### Latest on-board audio verification
+
+On the connected board on **2026-12-29**, the final firmware completed a
+**640,000-byte capture in 10,002 ms** and RAM playback:
+
+- MIC1/MIC2 registers **0x43/0x44 = 0x1E**: both enabled at **37.5 dB**.
+- MIC3/MIC4 registers **0x45/0x46 = 0x00**: not selected.
+- Speaker volume **100/100**, with ES8311 DAC register **0x32 = 0xBA** under the
+  current hardware-gain calibration.
+- Input peaks **24,985 / 32,768**, input RMS **2,282 / 2,109**.
+  Playback selected input 1 and applied **3.59×** gain before soft limiting;
+  these are measured input levels and the applied multiplier, not an acoustic
+  loudness measurement. Input 2 reached full scale, so capture clipping remains
+  possible at the maximum microphone gain.
+- Busy-command rejection and SHTC3 measurements after audio cleanup passed.
+- All five host-test suites passed normally and with ASan/UBSan.
+
+**Remaining limitation:** SD initialization returned `ESP_ERR_TIMEOUT` on this
+board, so no WAV was saved in that test. The SD save/reopen playback path has
+not been verified on-device with the final processing configuration. Listening
+checks are still required for perceived loudness, distortion, and speaker quality.
 
 ## Sources and licenses
 
 This project is licensed under the [Apache License 2.0](LICENSE).
 
 - [Waveshare board documentation](https://docs.waveshare.com/ESP32-S3-RLCD-4.2)
+- [Waveshare board schematic](https://files.waveshare.com/wiki/ESP32-S3-RLCD-4.2/ESP32-S3-RLCD-4.2-schematic.pdf)
 - [Pinned vendor adapter source](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/tree/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/arduino/examples/10_U8G2_Test)
 - [U8g2](https://github.com/olikraus/u8g2)
 - [Pinned vendor audio example](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2/tree/f7ba4c49773d4a285491916a797783b82cb8ef6f/examples/arduino/examples/07_Audio_Test)
