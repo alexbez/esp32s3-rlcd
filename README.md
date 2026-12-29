@@ -8,7 +8,8 @@ Not for ST7306 black/white/red panels or other boards with different wiring.
 No Wi-Fi credentials, external images, or battery are required.
 The display demos work without an SD card; the KEY-activated microphone/speaker
 test uses SD when present and offers RAM-only capture/playback otherwise.
-The board's sensor, RTC, and wireless peripherals are not exercised.
+The onboard SHTC3 provides a live temperature/humidity page. RTC and wireless
+peripherals are not exercised.
 
 ## Hardware documentation
 
@@ -79,7 +80,7 @@ uses compatible SPI/U8g2 APIs rather than requiring the vendor's full Arduino
 
 ## Demonstrations
 
-The eight pages cycle every ten seconds:
+The nine pages cycle every ten seconds:
 
 1. **Pixel test:** outermost pixel border, one-pixel checkerboard, horizontal and
    vertical stripes, and a solid black field.
@@ -97,6 +98,8 @@ The eight pages cycle every ten seconds:
 8. **Partial updates:** after the first full frame, only a 240×160 rectangle is
    transferred. Native orientation is enforced. The selected area is aligned to
    both U8g2's 8-pixel tiles and the controller's 12-pixel column groups.
+9. **Temperature + humidity:** live onboard SHTC3 readings in °C and % RH,
+   refreshed every two seconds, with sample age and sensor-error reporting.
 
 The panel is reflective and **has no backlight**. Use ambient light. It is an LCD,
 not an e-paper panel; no e-paper cleaning waveform is required.
@@ -104,6 +107,27 @@ not an e-paper panel; no e-paper cleaning waveform is required.
 The default target is 20 software transfers/second, subject to rendering and SPI
 overhead. Serial `transfer-FPS` measures host updates, **not** measured panel scan
 rate or optical response time. The vendor's SPI bus setting is 24 MHz.
+
+## Temperature and humidity
+
+The ninth page uses the board's **SHTC3 ambient temperature/humidity sensor** at
+I2C address **0x70** on SDA/SCL **GPIO13/14**. It requires no external wiring.
+Wait for it in the automatic cycle, navigate with serial `n` / `p`, or send
+**`t`** to open it directly. Press **BOOT** to pause page cycling and keep the
+readings visible; measurements continue every two seconds while this page is open.
+
+The screen shows Celsius, relative humidity, and the age of the last successful
+sample. Failed measurements display placeholders and an error instead of
+presenting stale readings as current. Sensor identity and both measurement
+checksums are validated; failed reads are retried at the normal refresh interval.
+The sensor is put to sleep after each reading. Values are unadjusted ambient
+sensor readings, not the ESP32's internal die temperature; board heating and
+enclosure airflow can influence the measured temperature.
+
+This sensor and the audio codecs share I2C. Sensor polling waits until the audio
+worker has fully released the bus, and each sensor measurement releases its
+temporary I2C driver before any new audio test can start. The environmental page
+stays in portrait orientation. Serial **`9` remains the audio shortcut**.
 
 ## Microphone and speaker test
 
@@ -172,15 +196,16 @@ On sudden power loss, an incomplete WAV may remain; remove it manually.
 - **BOOT (GPIO0):** toggle automatic display cycling (ignored on audio page).
 - Serial **`n` / `p`:** next / previous page.
 - Serial **`1`–`8`:** select a page.
+- Serial **`t`:** select the ninth page (temperature/humidity).
 - Serial **`a` / `9`:** enter/start audio test, or retry after completion.
 - Serial **space:** toggle automatic cycling.
-- Serial **`r`:** rotate the normal pages by 90°. On the dedicated rotation or
-  partial-update page, this switches to the typography page first.
+- Serial **`r`:** rotate the normal pages by 90°. On the dedicated rotation,
+  partial-update, or environmental page, this switches to typography first.
 - Serial **`i`:** toggle base display polarity.
 - Serial **`b`:** blank the display for three seconds, then restore it.
 - Serial **`h` / `?`:** print help.
 
-Selecting a display page with `n`, `p`, or `1`–`8` cancels any active audio
+Selecting a display page with `n`, `p`, `t`, or `1`–`8` cancels any active audio
 test. Rotation and display blanking commands are ignored on the audio page.
 Disabling automatic cycling keeps animations running and restarts the selected
 page's animation timeline. Newline/carriage-return characters are ignored.
@@ -196,6 +221,8 @@ power-saving measurements are claimed.
 - `src/AudioTest.cpp`: codec setup, SD mount, background recording/playback.
 - `include/Wav.h`: portable RIFF validation, WAV headers, speaker downmix.
 - `include/AudioTest.h`: audio worker controls and synchronized status.
+- `src/EnvironmentSensor.cpp`: checked SHTC3 measurements and temporary I2C ownership.
+- `include/Shtc3Data.h`: portable sensor identity, checksum, and conversion helpers.
 - `lib/ST7305/`: local vendor adapter, license, and source/modification notice.
 - `lib/CodecDev/`: required vendor/Espressif audio drivers, license, and notice.
 - `test/`: portable assertions for display helpers and WAV parsing/conversion.
@@ -221,6 +248,8 @@ Passing tests check all seventeen dither coverages and their periodicity,
 bouncing-coordinate bounds, framebuffer dimensions, and partial-window
 alignment, plus WAV format validation, RIFF bounds, unknown/padded chunks,
 malformed files, stereo downmixing, and the ten-second recording size.
+SHTC3 tests cover the published CRC vector, sensor identity, conversion endpoints,
+and rejection of corrupted or truncated measurements.
 They do not validate SPI/I2S signals, optical output, or audible quality.
 
 On the physical board, check all four borders, font polarity, all four rotations,
@@ -231,6 +260,9 @@ cancellation in each phase, both microphone meters, saved WAV duration/size,
 and listening to initial-file and recorded playback. Check serial logs for
 capture byte count and elapsed time. Hardware audio operation is not established
 by compilation or host tests alone.
+For the environmental page, check plausible °C/% RH readings, two-second updates,
+continued updates with automatic cycling paused, and sensor recovery after
+entering/exiting the audio test. Hardware readings require on-device verification.
 
 ## Sources and licenses
 

@@ -5,6 +5,7 @@
 #include "BoardConfig.h"
 #include "DemoMath.h"
 #include "AudioTest.h"
+#include "EnvironmentSensor.h"
 
 namespace {
 ST7305_U8g2 lcd(Board::Sck, Board::Mosi, Board::Dc, Board::Cs, Board::Reset);
@@ -12,9 +13,11 @@ U8G2 *gfx = nullptr;
 const u8g2_cb_t *const rotations[] = {U8G2_R0, U8G2_R1, U8G2_R2, U8G2_R3};
 const char *const titles[] = {
     "Pixel test", "Typography", "Graphics + bitmap", "Dithered shading",
-    "Four rotations", "Display inversion", "Animation + timing", "Partial updates"
+    "Four rotations", "Display inversion", "Animation + timing", "Partial updates",
+    "Temperature + humidity"
 };
 constexpr uint8_t PageCount = sizeof(titles) / sizeof(titles[0]);
+constexpr uint8_t EnvironmentPage = 8;
 uint8_t page = 0;
 uint8_t preferredRotation = 0;
 uint8_t activeRotation = 255;
@@ -92,6 +95,7 @@ void selectPage(int target) {
     }
     audioExitPending = false;
     page = (target + PageCount) % PageCount;
+    if (page == EnvironmentPage) EnvironmentSensor::requestRead();
     pageStarted = millis();
     dirty = true;
     Serial.printf("Page %u/%u: %s\n", page + 1, PageCount, titles[page]);
@@ -261,7 +265,7 @@ void partial(uint32_t age, bool full) {
 }
 
 void wrappedText(int y, const char *value) {
-    // Audio messages are ASCII; wrap at a safe portrait width.
+    // Status/error messages are ASCII; wrap at a safe portrait width.
     constexpr size_t Columns = 45;
     char line[Columns + 1];
     for (unsigned row = 0; *value && row < 2; ++row) {
@@ -272,6 +276,40 @@ void wrappedText(int y, const char *value) {
         text(12, y + row * 13, line);
         value += count;
     }
+}
+
+void environmentStatus(uint32_t now) {
+    const auto &sample = EnvironmentSensor::reading();
+    text(12, 46, "Onboard SHTC3 / I2C 0x70");
+    gfx->drawRFrame(12, 62, width() - 24, 112, 10);
+    text(26, 84, "TEMPERATURE");
+    char number[24];
+    if (sample.valid) snprintf(number, sizeof(number), "%.1f", sample.celsius);
+    else snprintf(number, sizeof(number), "--.-");
+    gfx->setFont(u8g2_font_logisoso32_tn);
+    centered(144, number);
+    text(width() - 55, 144, "°C");
+    gfx->drawRFrame(12, 186, width() - 24, 112, 10);
+    text(26, 208, "RELATIVE HUMIDITY");
+    if (sample.valid) snprintf(number, sizeof(number), "%.1f", sample.humidity);
+    else snprintf(number, sizeof(number), "--.-");
+    gfx->setFont(u8g2_font_logisoso32_tn);
+    centered(268, number);
+    text(width() - 62, 268, "% RH");
+    if (sample.paused) {
+        text(12, 320, "Waiting for audio to release I2C");
+        if (sample.valid) text(12, 336, "Previous sample shown");
+    } else if (!sample.valid) {
+        wrappedText(320, sample.error[0] ? sample.error : "Waiting for first measurement...");
+    } else {
+        char message[64];
+        snprintf(message, sizeof(message), "Updated %.1fs ago | every %lus",
+                 (now - sample.sampledAt) / 1000.0f,
+                 static_cast<unsigned long>(Board::EnvironmentIntervalMs / 1000));
+        text(12, 321, message);
+        text(12, 337, "SHTC3 sensor; CRC-checked data");
+    }
+    text(12, 355, "BOOT pauses automatic pages");
 }
 
 void audioStatus() {
@@ -313,7 +351,8 @@ void audioStatus() {
 void render(uint32_t now) {
     const uint32_t start = micros();
     const uint32_t age = now - pageStarted;
-    const uint8_t rotation = audioPage || page == 7 ? 0 : page == 4 ? (age / 2500) % 4 : preferredRotation;
+    const uint8_t rotation = audioPage || page == 7 || page == EnvironmentPage ?
+                             0 : page == 4 ? (age / 2500) % 4 : preferredRotation;
     if (rotation != activeRotation) {
         activeRotation = rotation;
         gfx->setDisplayRotation(rotations[rotation]);
@@ -339,6 +378,7 @@ void render(uint32_t now) {
         case 5: inversionPage(); break;
         case 6: animation(age); break;
         case 7: partial(age, full); break;
+        case EnvironmentPage: environmentStatus(now); break;
     }
     const uint32_t transferStart = micros();
     renderUs = transferStart - start;
@@ -356,6 +396,7 @@ void render(uint32_t now) {
 void help() {
     Serial.println("\nWaveshare 4.2-inch ST7305 RLCD demo");
     Serial.println("n/p next/previous | space auto on/off | 1-8 page");
+    Serial.println("t temperature/humidity page (also in automatic cycle)");
     Serial.println("a/9 audio test/retry | r rotate | i invert | b blank 3s | h/? help");
     Serial.println("KEY audio enter/cancel/exit | BOOT display auto on/off");
     Serial.println("Audio: sound.wav if present, 10s stereo capture, SD save + replay.");
@@ -373,13 +414,14 @@ void toggleAuto() {
 void command(char c) {
     switch (c) {
         case 'a': case '9': enterAudio(); break;
+        case 't': selectPage(EnvironmentPage); break;
         case 'n': selectPage(page + 1); break;
         case 'p': selectPage(page - 1); break;
         case ' ': toggleAuto(); break;
         case 'r':
             if (audioPage) break;
             preferredRotation = (preferredRotation + 1) % 4;
-            if (page == 4 || page == 7) selectPage(1);
+            if (page == 4 || page == 7 || page == EnvironmentPage) selectPage(1);
             dirty = true;
             break;
         case 'i': userInverted = !userInverted; dirty = true; break;
@@ -436,6 +478,9 @@ void loop() {
         dirty = true;
     }
     if (!audioPage && autoPlay && now - pageStarted >= Board::PageMs) selectPage(page + 1);
+    if (!audioPage && page == EnvironmentPage) {
+        EnvironmentSensor::update(millis(), AudioTest::snapshot().running);
+    }
     now = millis();
     if (dirty || now - lastFrame >= (audioPage ? 100 : Board::FrameMs)) {
         lastFrame = now;
