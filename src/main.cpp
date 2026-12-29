@@ -398,6 +398,7 @@ void help() {
     Serial.println("n/p next/previous | space auto on/off | 1-8 page");
     Serial.println("t temperature/humidity page (also in automatic cycle)");
     Serial.println("a/9 audio test/retry | r rotate | i invert | b blank 3s | h/? help");
+    Serial.println("g read ES7210 microphone gain registers (audio must be idle)");
     Serial.println("KEY audio enter/cancel/exit | BOOT display auto on/off");
     Serial.println("Audio: sound.wav if present, 10s stereo capture, SD save + replay.");
     Serial.println("Auto off pauses page cycling; animations keep running.");
@@ -414,6 +415,7 @@ void toggleAuto() {
 void command(char c) {
     switch (c) {
         case 'a': case '9': enterAudio(); break;
+        case 'g': AudioTest::reportGainRegisters(); break;
         case 't': selectPage(EnvironmentPage); break;
         case 'n': selectPage(page + 1); break;
         case 'p': selectPage(page - 1); break;

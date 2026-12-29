@@ -24,6 +24,8 @@ struct Status {
 
 bool start();
 void cancel();
+// Main-loop only: read hardware without initializing codecs; refuses while busy.
+void reportGainRegisters();
 Status snapshot();
 const char *phaseName(Phase phase);
 }  // namespace AudioTest

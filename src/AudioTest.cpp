@@ -1,5 +1,6 @@
 #include "AudioTest.h"
 #include "BoardConfig.h"
+#include "CodecGain.h"
 #include "Wav.h"
 
 #include <Arduino.h>
@@ -514,6 +515,59 @@ bool start() {
 
 void cancel() {
     cancelRequested.store(true);
+}
+
+void reportGainRegisters() {
+    // Like sensor measurements, this synchronous main-loop operation cannot
+    // overlap a new audio start. running stays true through worker teardown.
+    if (snapshot().running) {
+        Serial.println("Codec gain: audio busy; retry g after completion/cancellation.");
+        return;
+    }
+    i2c_config_t config{};
+    config.mode = I2C_MODE_MASTER;
+    config.sda_io_num = Board::I2cSda;
+    config.scl_io_num = Board::I2cScl;
+    config.sda_pullup_en = GPIO_PULLUP_ENABLE;
+    config.scl_pullup_en = GPIO_PULLUP_ENABLE;
+    config.master.clk_speed = 100000;
+    esp_err_t err = i2c_param_config(ControlPort, &config);
+    if (err == ESP_OK) err = i2c_driver_install(ControlPort, config.mode, 0, 0, 0);
+    if (err != ESP_OK) {
+        Serial.printf("Codec gain: I2C setup failed: %s\n", esp_err_to_name(err));
+        return;
+    }
+    // Do not construct Hardware or codec objects: their initialization resets
+    // registers and would hide the configuration we are trying to inspect.
+    Serial.printf("Codec gain: ES7210 idle readback; configured request=%.1f dB\n",
+                  Board::MicGainDb);
+    for (uint8_t mic = 0; mic < 4; ++mic) {
+        const uint8_t reg = 0x43 + mic;
+        uint8_t raw = 0;
+        // IDF expects a 7-bit address; the codec library constant is 8-bit.
+        err = i2c_master_write_read_device(ControlPort, ES7210_CODEC_DEFAULT_ADDR >> 1,
+                                           &reg, 1, &raw, 1, pdMS_TO_TICKS(100));
+        if (err != ESP_OK) {
+            Serial.printf("Codec gain: MIC%u reg=0x%02X read failed: %s\n",
+                          mic + 1, reg, esp_err_to_name(err));
+            continue;
+        }
+        const char *input = mic == 0 ? "recording input 1" :
+                            mic == 2 ? "recording input 2" : "unused input";
+        float db = 0;
+        if (CodecGain::decode(raw, db)) {
+            Serial.printf("Codec gain: MIC%u reg=0x%02X raw=0x%02X gain=%.1f dB (%s)\n",
+                          mic + 1, reg, raw, db, input);
+        } else {
+            Serial.printf("Codec gain: MIC%u reg=0x%02X raw=0x%02X gain=reserved (%s)\n",
+                          mic + 1, reg, raw, input);
+        }
+    }
+    err = i2c_driver_delete(ControlPort);
+    if (err != ESP_OK) {
+        Serial.printf("Codec gain: I2C release failed: %s\n", esp_err_to_name(err));
+    }
+    Serial.println("Codec gain: readback finished; no gain registers changed.");
 }
 
 const char *phaseName(Phase phase) {

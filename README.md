@@ -139,6 +139,21 @@ Adjust `SpeakerVolume` and `MicGainDb` in
 Lower the speaker volume for quieter playback, and reduce microphone gain if
 the live meters show clipping.
 
+To verify the hardware gain, send serial **`g`** while the audio worker is idle.
+It reads ES7210 registers **0x43–0x46** and prints each raw byte and decoded PGA
+gain in dB. MIC1 and MIC3 are marked as recording inputs 1 and 2; MIC2/MIC4 are
+unused. Gain code **0x0E** (the low nibble) means **37.5 dB**; code 0x0F is
+reserved. Upper control bits are excluded from gain decoding.
+The command reports I2C failures rather than inventing register values.
+
+This is a read-only snapshot: it does not initialize/reset the codecs, apply
+`MicGainDb`, start recording, or change the current page. Before the first audio
+test after power-up, register values may still be defaults. Run an audio test,
+wait for completion, then send `g` to inspect the retained gain settings.
+Requests during an active test or cleanup are rejected; retry after it finishes.
+The command temporarily owns I2C, then releases it before sensor polling resumes.
+Readback verifies register settings, not microphone sensitivity or audio quality.
+
 1. Insert a **FAT32-formatted microSD card** with at least 1 MB free.
    The firmware never formats the card. Insert it before starting a test, and
    leave it inserted until the test finishes or cancellation completes.
@@ -201,6 +216,7 @@ On sudden power loss, an incomplete WAV may remain; remove it manually.
 - Serial **`1`–`8`:** select a page.
 - Serial **`t`:** select the ninth page (temperature/humidity).
 - Serial **`a` / `9`:** enter/start audio test, or retry after completion.
+- Serial **`g`:** read/decode ES7210 gain registers (audio worker must be idle).
 - Serial **space:** toggle automatic cycling.
 - Serial **`r`:** rotate the normal pages by 90°. On the dedicated rotation,
   partial-update, or environmental page, this switches to typography first.
@@ -225,6 +241,7 @@ power-saving measurements are claimed.
 - `src/AudioTest.cpp`: codec setup, SD mount, background recording/playback.
 - `include/Wav.h`: portable RIFF validation, WAV headers, speaker downmix.
 - `include/AudioTest.h`: audio worker controls and synchronized status.
+- `include/CodecGain.h`: portable ES7210 gain-register decoding.
 - `src/EnvironmentSensor.cpp`: checked SHTC3 measurements and temporary I2C ownership.
 - `include/Shtc3Data.h`: portable sensor identity, checksum, and conversion helpers.
 - `lib/ST7305/`: local vendor adapter, license, and source/modification notice.
@@ -254,6 +271,8 @@ alignment, plus WAV format validation, RIFF bounds, unknown/padded chunks,
 malformed files, stereo downmixing, and the ten-second recording size.
 SHTC3 tests cover the published CRC vector, sensor identity, conversion endpoints,
 and rejection of corrupted or truncated measurements.
+Codec gain tests cover every raw register byte, control-bit masking, and the
+reserved gain code.
 They do not validate SPI/I2S signals, optical output, or audible quality.
 
 On the physical board, check all four borders, font polarity, all four rotations,
@@ -264,6 +283,10 @@ cancellation in each phase, both microphone meters, saved WAV duration/size,
 and listening to initial-file and recorded playback. Check serial logs for
 capture byte count and elapsed time. Hardware audio operation is not established
 by compilation or host tests alone.
+For gain diagnostics, send `g` before and after a completed audio test: expect
+MIC1/MIC3 low nibbles of 0x0E (37.5 dB) after the test. Check busy rejection during
+recording/playback, I2C error reporting with an unavailable codec, and continued
+sensor measurements when `g` is used on the environmental page.
 For the environmental page, check plausible °C/% RH readings, two-second updates,
 continued updates with automatic cycling paused, and sensor recovery after
 entering/exiting the audio test. Hardware readings require on-device verification.

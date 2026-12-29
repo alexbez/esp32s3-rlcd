@@ -20,7 +20,7 @@ def main():
     if args.sanitize:
         flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
     with tempfile.TemporaryDirectory(prefix="rlcd-tests-") as temp:
-        for name in ["test_demo_math", "test_wav", "test_shtc3"]:
+        for name in ["test_demo_math", "test_wav", "test_shtc3", "test_codec_gain"]:
             binary = Path(temp) / name
             subprocess.run(compiler + flags + [str(root / "test" / f"{name}.cpp"),
                                               "-o", str(binary)], check=True, timeout=60)
